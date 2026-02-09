@@ -56,6 +56,59 @@ python generate.py --download <REQUEST_ID>
 python generate.py --download <REQUEST_ID> --output ./my-videos
 ```
 
+## Registry
+
+All requests are automatically tracked in a local registry (`.registry.json`). Each entry records the request ID, model, prompt, status, timing stats, file path, and more.
+
+### List all requests
+
+```bash
+python generate.py --list
+```
+
+Example output:
+
+```
+REQUEST ID  STATUS       SUBMITTED            DURATION    GEN TIME    SIZE        FILE
+----------------------------------------------------------------------------------------------
+abc123def   Completed    2026-02-09T14:30:00  10s         2m 34s      12.4 MB     video_20260209_143300.mp4
+xyz789ghi   Failed       2026-02-09T15:00:00  5s          -           -           -
+
+2 request(s) total
+```
+
+### Show detailed info for a request
+
+```bash
+python generate.py --info <REQUEST_ID>
+```
+
+### Delete a request and its video file
+
+```bash
+python generate.py --delete <REQUEST_ID>
+```
+
+### Delete all requests and video files
+
+```bash
+python generate.py --purge
+```
+
+## Stats
+
+After each successful generation, timing and file stats are printed:
+
+```
+--- Stats ---
+  Generation time: 2m 34s
+  Download time:   3s
+  Total time:      2m 37s
+  File size:       12.4 MB
+```
+
+These stats are also saved in the registry and can be viewed later with `--info`.
+
 ## Config
 
 Copy `config.kling.example.jsonc` and edit it. The config file supports `//` comments.

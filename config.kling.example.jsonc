@@ -11,7 +11,7 @@
     // NOTE: Resolution is controlled by the model tier in the path:
     //   "pro" = 1080p, "std" = 720p
     //   There is NO separate resolution parameter.
-    "model_id": "kling-video/v3.0/std/text-to-video",
+    "model_id": "kling-video/v3.0/pro/text-to-video",
 
     // Aspect ratio: "16:9" (landscape), "9:16" (portrait/vertical), "1:1" (square)
     "aspect_ratio": "16:9",
@@ -28,7 +28,7 @@
 
     // Global prompt:
     //   Sets the overall scene, style, and context for the video.
-    "prompt": "Black and white, noir style, cinematic, realistic, night time",
+    "prompt": "",
 
     // Multishot toggle + scenes:
     //   "multi_shots": true  — enables multishot mode
@@ -38,8 +38,8 @@
     //   Min 2 shots, max 6 shots.
     "multi_shots": true,
     "shots": [
-        {"prompt": "Aerial shot top view of an injured soldier slowly struggling and crawling on the ground.", "duration": 4},
-        {"prompt": "Mid shot of the soldier from the side. He stops, turns around slowly, lays flat on the ground, and faces the sky in exhaustion.", "duration": 5},
-        {"prompt": "Close up of the soldier's face. He is pain and closes his eyes as he struggles to breathe.", "duration": 6}
+        {"prompt": "Black and white, noir style, cinematic, realistic, night time. Aerial shot top view of an injured soldier slowly struggling and crawling on the ground.", "duration": 2},
+        {"prompt": "Mid shot of the soldier from the side. He stops, turns around slowly, lays flat on the ground, and faces the sky in exhaustion.", "duration": 3},
+        {"prompt": "Close up of the soldier's face. He is pain and closes his eyes as he struggles to breathe.", "duration": 5}
     ]
 }

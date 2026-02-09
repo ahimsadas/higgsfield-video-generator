@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -170,6 +171,167 @@ def extract_video_url(result):
     return result.get("video_url") or result.get("url")
 
 
+def _fmt_duration(seconds):
+    m, s = divmod(int(seconds), 60)
+    if m > 0:
+        return f"{m}m {s}s"
+    return f"{s}s"
+
+
+def _fmt_size(nbytes):
+    if nbytes >= 1_000_000:
+        return f"{nbytes / 1_000_000:.1f} MB"
+    if nbytes >= 1_000:
+        return f"{nbytes / 1_000:.1f} KB"
+    return f"{nbytes} B"
+
+
+# ---------------------------------------------------------------------------
+# Local registry
+# ---------------------------------------------------------------------------
+REGISTRY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".registry.json")
+
+
+def _load_registry():
+    if not os.path.exists(REGISTRY_FILE):
+        return []
+    try:
+        with open(REGISTRY_FILE) as f:
+            return json.load(f)
+    except (json.JSONDecodeError, IOError):
+        return []
+
+
+def _save_registry(entries):
+    with open(REGISTRY_FILE, "w") as f:
+        json.dump(entries, f, indent=2)
+
+
+def _registry_find(entries, request_id):
+    for entry in entries:
+        if entry["request_id"] == request_id:
+            return entry
+    return None
+
+
+def _registry_add(entry):
+    entries = _load_registry()
+    existing = _registry_find(entries, entry["request_id"])
+    if existing:
+        existing.update(entry)
+    else:
+        entries.append(entry)
+    _save_registry(entries)
+
+
+def _registry_update(request_id, updates):
+    entries = _load_registry()
+    entry = _registry_find(entries, request_id)
+    if entry:
+        entry.update(updates)
+        _save_registry(entries)
+
+
+def _cmd_list():
+    entries = _load_registry()
+    if not entries:
+        print("Registry is empty. No requests recorded yet.")
+        return
+
+    # Column widths
+    id_w = max(len(e["request_id"]) for e in entries)
+    id_w = max(id_w, 10)
+
+    print(f"{'REQUEST ID':<{id_w}}  {'STATUS':<12}  {'SUBMITTED':<19}  {'DURATION':<10}  {'GEN TIME':<10}  {'SIZE':<10}  FILE")
+    print("-" * (id_w + 2 + 12 + 2 + 19 + 2 + 10 + 2 + 10 + 2 + 10 + 2 + 4))
+    for e in entries:
+        rid = e["request_id"]
+        status = e.get("status", "?")
+        submitted = e.get("submitted_at", "?")[:19]
+        vid_dur = f"{e['video_duration']}s" if e.get("video_duration") else "-"
+        gen_time = _fmt_duration(e["generation_time"]) if e.get("generation_time") else "-"
+        size = _fmt_size(e["file_size"]) if e.get("file_size") else "-"
+        fpath = e.get("file_path", "-")
+        if fpath and fpath != "-":
+            fpath = os.path.basename(fpath)
+        print(f"{rid:<{id_w}}  {status:<12}  {submitted:<19}  {vid_dur:<10}  {gen_time:<10}  {size:<10}  {fpath}")
+
+    print(f"\n{len(entries)} request(s) total")
+
+
+def _cmd_info(request_id):
+    entries = _load_registry()
+    entry = _registry_find(entries, request_id)
+    if not entry:
+        print(f"No registry entry for request '{request_id}'")
+        sys.exit(1)
+
+    labels = {
+        "request_id": "Request ID",
+        "model_id": "Model",
+        "tier": "Tier",
+        "status": "Status",
+        "prompt": "Prompt",
+        "video_duration": "Video duration",
+        "aspect_ratio": "Aspect ratio",
+        "config_file": "Config file",
+        "submitted_at": "Submitted at",
+        "completed_at": "Completed at",
+        "generation_time": "Generation time",
+        "download_time": "Download time",
+        "total_time": "Total time",
+        "file_size": "File size",
+        "file_path": "File path",
+        "video_url": "Video URL",
+    }
+    for key, label in labels.items():
+        val = entry.get(key)
+        if val is None:
+            continue
+        if key in ("generation_time", "download_time", "total_time"):
+            val = _fmt_duration(val)
+        elif key == "file_size":
+            val = _fmt_size(val)
+        elif key == "video_duration":
+            val = f"{val}s"
+        print(f"  {label + ':':<20} {val}")
+
+
+def _cmd_delete(request_id):
+    entries = _load_registry()
+    entry = _registry_find(entries, request_id)
+    if not entry:
+        print(f"No registry entry for request '{request_id}'")
+        sys.exit(1)
+
+    fpath = entry.get("file_path")
+    if fpath and os.path.exists(fpath):
+        os.remove(fpath)
+        print(f"  Deleted file: {fpath}")
+
+    entries = [e for e in entries if e["request_id"] != request_id]
+    _save_registry(entries)
+    print(f"  Removed registry entry: {request_id}")
+
+
+def _cmd_purge():
+    entries = _load_registry()
+    if not entries:
+        print("Registry is already empty.")
+        return
+
+    deleted_files = 0
+    for e in entries:
+        fpath = e.get("file_path")
+        if fpath and os.path.exists(fpath):
+            os.remove(fpath)
+            deleted_files += 1
+
+    count = len(entries)
+    _save_registry([])
+    print(f"  Purged {count} registry entry/entries and deleted {deleted_files} file(s).")
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -186,13 +348,31 @@ def main():
     parser.add_argument("--status", metavar="REQUEST_ID", help="Check status of a request")
     parser.add_argument("--download", metavar="REQUEST_ID", help="Download result of a completed request")
     parser.add_argument("--cancel", metavar="REQUEST_ID", help="Cancel a queued request")
+    parser.add_argument("--list", action="store_true", help="List all requests in the local registry")
+    parser.add_argument("--info", metavar="REQUEST_ID", help="Show detailed info for a registry entry")
+    parser.add_argument("--delete", metavar="REQUEST_ID", help="Delete a registry entry and its video file")
+    parser.add_argument("--purge", action="store_true", help="Delete ALL registry entries and video files")
     args = parser.parse_args()
+
+    # --- Registry commands (local, no API needed) ---
+    if args.list:
+        _cmd_list()
+        sys.exit(0)
+    if args.info:
+        _cmd_info(args.info)
+        sys.exit(0)
+    if args.delete:
+        _cmd_delete(args.delete)
+        sys.exit(0)
+    if args.purge:
+        _cmd_purge()
+        sys.exit(0)
 
     # --- Quick actions (status / download / cancel) ---
     if args.status or args.download or args.cancel:
         try:
             from higgsfield_client import SyncClient
-            from higgsfield_client.types_ import Completed, Failed, NSFW, Cancelled
+            from higgsfield_client.types_ import Completed
         except ImportError:
             print("FAIL: higgsfield-client not installed. Run: pip install higgsfield-client")
             sys.exit(1)
@@ -200,8 +380,10 @@ def main():
 
         if args.status:
             status = client.status(args.status)
+            sname = type(status).__name__
+            _registry_update(args.status, {"status": sname})
             print(f"Request: {args.status}")
-            print(f"Status:  {type(status).__name__}")
+            print(f"Status:  {sname}")
             sys.exit(0)
 
         if args.cancel:
@@ -209,8 +391,10 @@ def main():
             sname = type(status).__name__
             if sname == "Queued":
                 client.cancel(args.cancel)
+                _registry_update(args.cancel, {"status": "Cancelled"})
                 print(f"Request {args.cancel}: Cancelled")
             else:
+                _registry_update(args.cancel, {"status": sname})
                 print(f"Request {args.cancel}: cannot cancel (status: {sname})")
             sys.exit(0)
 
@@ -220,6 +404,7 @@ def main():
             status = client.status(rid)
             sname = type(status).__name__
             if not isinstance(status, Completed):
+                _registry_update(rid, {"status": sname})
                 print(f"Cannot download — status is: {sname}")
                 sys.exit(1)
             print(f"Status: Completed — fetching result ...")
@@ -229,7 +414,17 @@ def main():
                 print("FAIL: Could not find video URL in response.")
                 print(f"  Raw: {json.dumps(result, indent=2, default=str)}")
                 sys.exit(1)
-            download_video(video_url, args.output)
+            t_dl_start = time.monotonic()
+            filepath = download_video(video_url, args.output)
+            t_dl_end = time.monotonic()
+            file_size = os.path.getsize(filepath)
+            _registry_update(rid, {
+                "status": "Completed",
+                "file_path": os.path.abspath(filepath),
+                "file_size": file_size,
+                "video_url": video_url,
+                "download_time": round(t_dl_end - t_dl_start, 2),
+            })
             print("Done!")
             sys.exit(0)
 
@@ -305,12 +500,29 @@ def main():
         sys.exit(0)
 
     print("[5/6] Submitting to Higgsfield API ...")
+    t_start = time.monotonic()
     try:
         controller = client.submit(model_id, arguments=arguments)
     except Exception as e:
         print(f"FAIL: Submit error: {e}")
         sys.exit(1)
     print(f"[5/6] Submitted — request_id: {controller.request_id}")
+
+    # Register in local registry
+    prompt_summary = arguments.get("prompt", "")
+    if not prompt_summary and arguments.get("multi_prompt"):
+        prompt_summary = " | ".join(s["prompt"][:40] for s in arguments["multi_prompt"])
+    _registry_add({
+        "request_id": controller.request_id,
+        "model_id": model_id,
+        "tier": tier,
+        "status": "Submitted",
+        "prompt": prompt_summary[:120],
+        "video_duration": arguments["duration"],
+        "aspect_ratio": arguments["aspect_ratio"],
+        "config_file": os.path.abspath(args.config),
+        "submitted_at": datetime.now().isoformat(timespec="seconds"),
+    })
 
     # === Step 6: Poll, check, download =======================================
     print("[6/6] Waiting for generation ...")
@@ -327,16 +539,22 @@ def main():
         print(f"FAIL: Polling error: {e}")
         sys.exit(1)
 
+    t_generated = time.monotonic()
+
     if isinstance(final_status, Failed):
+        _registry_update(controller.request_id, {"status": "Failed"})
         print("FAIL: Generation failed on server.")
         sys.exit(1)
     if isinstance(final_status, NSFW):
+        _registry_update(controller.request_id, {"status": "NSFW"})
         print("FAIL: Flagged as NSFW content.")
         sys.exit(1)
     if isinstance(final_status, Cancelled):
+        _registry_update(controller.request_id, {"status": "Cancelled"})
         print("FAIL: Request was cancelled.")
         sys.exit(1)
     if not isinstance(final_status, Completed):
+        _registry_update(controller.request_id, {"status": type(final_status).__name__})
         print(f"FAIL: Unexpected final status: {type(final_status).__name__}")
         sys.exit(1)
 
@@ -353,8 +571,33 @@ def main():
         print(f"  Raw result: {json.dumps(result, indent=2, default=str)}")
         sys.exit(1)
 
-    download_video(video_url, args.output)
+    t_download_start = time.monotonic()
+    filepath = download_video(video_url, args.output)
+    t_end = time.monotonic()
+
+    gen_secs = t_generated - t_start
+    dl_secs = t_end - t_download_start
+    total_secs = t_end - t_start
+    file_size = os.path.getsize(filepath)
+
+    _registry_update(controller.request_id, {
+        "status": "Completed",
+        "completed_at": datetime.now().isoformat(timespec="seconds"),
+        "generation_time": round(gen_secs, 2),
+        "download_time": round(dl_secs, 2),
+        "total_time": round(total_secs, 2),
+        "file_path": os.path.abspath(filepath),
+        "file_size": file_size,
+        "video_url": video_url,
+    })
+
     print("[6/6] Done!")
+    print()
+    print("--- Stats ---")
+    print(f"  Generation time: {_fmt_duration(gen_secs)}")
+    print(f"  Download time:   {_fmt_duration(dl_secs)}")
+    print(f"  Total time:      {_fmt_duration(total_secs)}")
+    print(f"  File size:       {_fmt_size(file_size)}")
 
 
 if __name__ == "__main__":
